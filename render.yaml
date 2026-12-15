@@ -11,7 +11,7 @@ services:
         sync: false
       - key: CHAT_ID
         sync: false
-      - key: ADMIN_PASSWORD
+      - key: INVITE_CODE
         sync: false
       - key: OWNER_IDS
         sync: false

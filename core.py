@@ -1,8 +1,9 @@
-"""TG Cloud core: SQLite metadata + Telegram storage + backup/restore + bot."""
+"""TG Cloud core: multi-user SQLite metadata + Telegram storage + backup/restore + bot."""
 import contextlib
 import json
 import logging
 import os
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -11,6 +12,7 @@ import time
 import zipfile
 
 import requests
+from werkzeug.security import check_password_hash, generate_password_hash
 
 
 # ---------------------------------------------------------------- config
@@ -39,7 +41,7 @@ API = os.environ.get("TG_API", "https://api.telegram.org").rstrip("/")
 DATA_DIR = os.environ.get("DATA_DIR", "data")
 # Cloud Bot API: upload <= 50MB, download <= 20MB  -> chunk 19MB so every part is downloadable.
 CHUNK = int(float(os.environ.get("CHUNK_MB", "19")) * 1024 * 1024)
-BACKUP_HOURS = float(os.environ.get("BACKUP_HOURS", "24"))
+BACKUP_HOURS = float(os.environ.get("BACKUP_HOURS", "2.5"))
 BOT_ENABLED = os.environ.get("BOT_ENABLED", "1") == "1"
 DELETE_FROM_TG = os.environ.get("DELETE_FROM_TELEGRAM", "1") == "1"
 
@@ -88,14 +90,22 @@ def file_url(file_id):
 
 # ---------------------------------------------------------------- database
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS users(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  pw_hash TEXT NOT NULL,
+  created REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS folders(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
   parent_id INTEGER REFERENCES folders(id) ON DELETE CASCADE,
   created REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS files(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
   folder_id INTEGER REFERENCES folders(id) ON DELETE CASCADE,
   size INTEGER NOT NULL,
@@ -103,8 +113,10 @@ CREATE TABLE IF NOT EXISTS files(
   created REAL NOT NULL,
   chunks TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_files_folder ON files(folder_id);
-CREATE INDEX IF NOT EXISTS idx_folders_parent ON folders(parent_id);
+"""
+INDEXES = """
+CREATE INDEX IF NOT EXISTS idx_files_folder ON files(user_id, folder_id);
+CREATE INDEX IF NOT EXISTS idx_folders_parent ON folders(user_id, parent_id);
 """
 
 _lock = threading.RLock()
@@ -126,38 +138,92 @@ def conn():
 
 
 def init_db():
+    """Create tables; upgrade older single-user databases (adds user_id columns)."""
     with _lock, conn() as c:
         c.executescript(SCHEMA)
+        for t in ("folders", "files"):
+            cols = [r["name"] for r in c.execute(f"PRAGMA table_info({t})")]
+            if "user_id" not in cols:
+                c.execute(f"ALTER TABLE {t} ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE CASCADE")
+        c.executescript(INDEXES)
 
 
 def db_is_empty():
     with conn() as c:
-        n = c.execute("SELECT (SELECT COUNT(*) FROM files)+(SELECT COUNT(*) FROM folders)").fetchone()[0]
+        n = c.execute("SELECT (SELECT COUNT(*) FROM users)+(SELECT COUNT(*) FROM files)+(SELECT COUNT(*) FROM folders)").fetchone()[0]
     return n == 0
 
 
+# ---------------------------------------------------------------- users
+USER_RE = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
+
+
+def create_user(username, password):
+    username = (username or "").strip()
+    if not USER_RE.match(username):
+        raise ValueError("ইউজারনেম ৩–৩২ অক্ষরের হতে হবে (ইংরেজি অক্ষর, সংখ্যা, _ . - চলবে)")
+    if len(password or "") < 6:
+        raise ValueError("পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে")
+    if len(password) > 200:
+        raise ValueError("পাসওয়ার্ড অনেক বড়")
+    with _lock, conn() as c:
+        if c.execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone():
+            raise ValueError("এই ইউজারনেম আগেই নেওয়া হয়েছে")
+        first = c.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
+        uid = c.execute("INSERT INTO users(username,pw_hash,created) VALUES(?,?,?)",
+                        (username, generate_password_hash(password, method="pbkdf2:sha256"), time.time())).lastrowid
+        if first:  # পুরনো (সিঙ্গেল-ইউজার) ডাটা প্রথম অ্যাকাউন্টের হয়ে যাবে
+            c.execute("UPDATE folders SET user_id=? WHERE user_id IS NULL", (uid,))
+            c.execute("UPDATE files SET user_id=? WHERE user_id IS NULL", (uid,))
+        return uid
+
+
+def verify_user(username, password):
+    with conn() as c:
+        r = c.execute("SELECT id,pw_hash FROM users WHERE username=?", ((username or "").strip(),)).fetchone()
+    if r and check_password_hash(r["pw_hash"], password or ""):
+        return r["id"]
+    return None
+
+
+def get_user(uid):
+    if uid is None:
+        return None
+    with conn() as c:
+        r = c.execute("SELECT id,username FROM users WHERE id=?", (uid,)).fetchone()
+    return dict(r) if r else None
+
+
+# ---------------------------------------------------------------- folders & files (all scoped by user)
 def clean_name(n, default="file"):
     n = (n or "").replace("\\", "/").split("/")[-1]
-    n = "".join(ch for ch in n if ch >= " ").strip().strip(".") if n.strip(".") else n
-    return (n.strip() or default)[:200]
+    n = "".join(ch for ch in n if ch >= " ").strip()
+    if n.strip(".") == "":
+        n = ""
+    return (n or default)[:200]
 
 
-def _unique(c, table, parent, name, exclude_id=None):
+def _unique(c, table, uid, parent, name, exclude_id=None):
     col = "parent_id" if table == "folders" else "folder_id"
     base, ext = os.path.splitext(name) if table == "files" else (name, "")
     cand, i = name, 0
     while True:
-        row = c.execute(f"SELECT id FROM {table} WHERE {col} IS ? AND name=? COLLATE NOCASE", (parent, cand)).fetchone()
+        row = c.execute(f"SELECT id FROM {table} WHERE user_id=? AND {col} IS ? AND name=? COLLATE NOCASE",
+                        (uid, parent, cand)).fetchone()
         if not row or row["id"] == exclude_id:
             return cand
         i += 1
         cand = f"{base} ({i}){ext}"
 
 
-def folder_path(c, fid):
+def _own_folder(c, uid, fid):
+    return fid is None or c.execute("SELECT 1 FROM folders WHERE id=? AND user_id=?", (fid, uid)).fetchone() is not None
+
+
+def folder_path(c, uid, fid):
     path = []
     while fid is not None:
-        r = c.execute("SELECT id,name,parent_id FROM folders WHERE id=?", (fid,)).fetchone()
+        r = c.execute("SELECT id,name,parent_id FROM folders WHERE id=? AND user_id=?", (fid, uid)).fetchone()
         if not r:
             break
         path.append({"id": r["id"], "name": r["name"]})
@@ -165,49 +231,56 @@ def folder_path(c, fid):
     return list(reversed(path))
 
 
-def _stats(c):
-    r = c.execute("SELECT COUNT(*) n, COALESCE(SUM(size),0) s FROM files").fetchone()
-    return {"files": r["n"], "bytes": r["s"],
-            "folders": c.execute("SELECT COUNT(*) FROM folders").fetchone()[0],
+def _stats(c, uid=None):
+    if uid is None:
+        r = c.execute("SELECT COUNT(*) n, COALESCE(SUM(size),0) s FROM files").fetchone()
+        nf = c.execute("SELECT COUNT(*) FROM folders").fetchone()[0]
+    else:
+        r = c.execute("SELECT COUNT(*) n, COALESCE(SUM(size),0) s FROM files WHERE user_id=?", (uid,)).fetchone()
+        nf = c.execute("SELECT COUNT(*) FROM folders WHERE user_id=?", (uid,)).fetchone()[0]
+    return {"files": r["n"], "bytes": r["s"], "folders": nf,
+            "users": c.execute("SELECT COUNT(*) FROM users").fetchone()[0],
             "last_backup": LAST_BACKUP.get("ts")}
 
 
-def _file_dict(r, with_path=None):
+def _file_dict(r, where=None):
     d = {"id": r["id"], "name": r["name"], "size": r["size"], "mime": r["mime"], "created": r["created"],
          "folder_id": r["folder_id"]}
-    if with_path is not None:
-        d["where"] = with_path
+    if where is not None:
+        d["where"] = where
     return d
 
 
-def list_folder(fid):
+def list_folder(uid, fid):
     with conn() as c:
-        if fid is not None and not c.execute("SELECT 1 FROM folders WHERE id=?", (fid,)).fetchone():
+        if not _own_folder(c, uid, fid):
             fid = None
         folders = [dict(r) for r in c.execute(
-            "SELECT id,name,created FROM folders WHERE parent_id IS ? ORDER BY name COLLATE NOCASE", (fid,))]
+            "SELECT id,name,created FROM folders WHERE user_id=? AND parent_id IS ? ORDER BY name COLLATE NOCASE", (uid, fid))]
         files = [_file_dict(r) for r in c.execute(
-            "SELECT * FROM files WHERE folder_id IS ? ORDER BY name COLLATE NOCASE", (fid,))]
-        return {"folder": fid, "path": folder_path(c, fid), "folders": folders, "files": files, "stats": _stats(c)}
+            "SELECT * FROM files WHERE user_id=? AND folder_id IS ? ORDER BY name COLLATE NOCASE", (uid, fid))]
+        return {"folder": fid, "path": folder_path(c, uid, fid), "folders": folders, "files": files,
+                "stats": _stats(c, uid)}
 
 
-def search(q):
+def search(uid, q):
     like = f"%{q}%"
     with conn() as c:
         folders = []
-        for r in c.execute("SELECT id,name,created,parent_id FROM folders WHERE name LIKE ? ORDER BY name COLLATE NOCASE LIMIT 200", (like,)):
+        for r in c.execute("SELECT id,name,created,parent_id FROM folders WHERE user_id=? AND name LIKE ? "
+                           "ORDER BY name COLLATE NOCASE LIMIT 200", (uid, like)):
             d = dict(r)
-            d["where"] = "/" + "/".join(p["name"] for p in folder_path(c, r["parent_id"]))
+            d["where"] = "/" + "/".join(p["name"] for p in folder_path(c, uid, r["parent_id"]))
             folders.append(d)
         files = []
-        for r in c.execute("SELECT * FROM files WHERE name LIKE ? ORDER BY name COLLATE NOCASE LIMIT 300", (like,)):
-            files.append(_file_dict(r, "/" + "/".join(p["name"] for p in folder_path(c, r["folder_id"]))))
-        return {"folder": None, "path": [], "folders": folders, "files": files, "search": True, "stats": _stats(c)}
+        for r in c.execute("SELECT * FROM files WHERE user_id=? AND name LIKE ? ORDER BY name COLLATE NOCASE LIMIT 300", (uid, like)):
+            files.append(_file_dict(r, "/" + "/".join(p["name"] for p in folder_path(c, uid, r["folder_id"]))))
+        return {"folder": None, "path": [], "folders": folders, "files": files, "search": True, "stats": _stats(c, uid)}
 
 
-def tree(exclude=None):
+def tree(uid, exclude=None):
     with conn() as c:
-        rows = c.execute("SELECT id,name,parent_id FROM folders").fetchall()
+        rows = c.execute("SELECT id,name,parent_id FROM folders WHERE user_id=?", (uid,)).fetchall()
         kids = {}
         for r in rows:
             kids.setdefault(r["parent_id"], []).append(r)
@@ -231,92 +304,99 @@ def tree(exclude=None):
         return out
 
 
-def create_folder(parent, name):
+def create_folder(uid, parent, name):
     name = clean_name(name, "নতুন ফোল্ডার")
     with _lock, conn() as c:
-        if parent is not None and not c.execute("SELECT 1 FROM folders WHERE id=?", (parent,)).fetchone():
+        if not _own_folder(c, uid, parent):
             raise ValueError("ফোল্ডার পাওয়া যায়নি")
-        name = _unique(c, "folders", parent, name)
-        cur = c.execute("INSERT INTO folders(name,parent_id,created) VALUES(?,?,?)", (name, parent, time.time()))
+        name = _unique(c, "folders", uid, parent, name)
+        cur = c.execute("INSERT INTO folders(user_id,name,parent_id,created) VALUES(?,?,?,?)", (uid, name, parent, time.time()))
         return {"id": cur.lastrowid, "name": name}
 
 
-def ensure_path(parent, path):
+def ensure_path(uid, parent, path):
     """Get-or-create nested folders like 'a/b/c' under parent; returns final folder id."""
     with _lock, conn() as c:
+        if not _own_folder(c, uid, parent):
+            parent = None
         for part in [p for p in path.replace("\\", "/").split("/") if p and p not in (".", "..")]:
             part = clean_name(part, "folder")
-            r = c.execute("SELECT id FROM folders WHERE parent_id IS ? AND name=? COLLATE NOCASE", (parent, part)).fetchone()
+            r = c.execute("SELECT id FROM folders WHERE user_id=? AND parent_id IS ? AND name=? COLLATE NOCASE",
+                          (uid, parent, part)).fetchone()
             if r:
                 parent = r["id"]
             else:
-                parent = c.execute("INSERT INTO folders(name,parent_id,created) VALUES(?,?,?)",
-                                   (part, parent, time.time())).lastrowid
+                parent = c.execute("INSERT INTO folders(user_id,name,parent_id,created) VALUES(?,?,?,?)",
+                                   (uid, part, parent, time.time())).lastrowid
         return parent
 
 
-def rename(kind, iid, name):
+def rename(uid, kind, iid, name):
     name = clean_name(name)
     table = "folders" if kind == "folder" else "files"
     col = "parent_id" if kind == "folder" else "folder_id"
     with _lock, conn() as c:
-        r = c.execute(f"SELECT {col} p FROM {table} WHERE id=?", (iid,)).fetchone()
+        r = c.execute(f"SELECT {col} p FROM {table} WHERE id=? AND user_id=?", (iid, uid)).fetchone()
         if not r:
             raise ValueError("পাওয়া যায়নি")
-        name = _unique(c, table, r["p"], name, exclude_id=iid)
-        c.execute(f"UPDATE {table} SET name=? WHERE id=?", (name, iid))
+        name = _unique(c, table, uid, r["p"], name, exclude_id=iid)
+        c.execute(f"UPDATE {table} SET name=? WHERE id=? AND user_id=?", (name, iid, uid))
         return name
 
 
-def move(items, dest):
+def move(uid, items, dest):
     with _lock, conn() as c:
-        if dest is not None and not c.execute("SELECT 1 FROM folders WHERE id=?", (dest,)).fetchone():
+        if not _own_folder(c, uid, dest):
             raise ValueError("গন্তব্য ফোল্ডার নেই")
-        banned_for = {}
         for it in items:
             if it["type"] == "folder":
                 fid = it["id"]
-                if dest is not None:
-                    x = dest
-                    while x is not None:  # walk up from dest; if we meet fid => cycle
-                        if x == fid:
-                            raise ValueError("ফোল্ডারকে নিজের ভিতরে সরানো যায় না")
-                        x = c.execute("SELECT parent_id FROM folders WHERE id=?", (x,)).fetchone()["parent_id"]
-                nm = c.execute("SELECT name FROM folders WHERE id=?", (fid,)).fetchone()["name"]
-                nm = _unique(c, "folders", dest, nm, exclude_id=fid)
-                c.execute("UPDATE folders SET parent_id=?, name=? WHERE id=?", (dest, nm, fid))
+                row = c.execute("SELECT name FROM folders WHERE id=? AND user_id=?", (fid, uid)).fetchone()
+                if not row:
+                    raise ValueError("ফোল্ডার পাওয়া যায়নি")
+                x = dest
+                while x is not None:  # dest থেকে উপরে উঠে fid পেলে সাইকেল হবে
+                    if x == fid:
+                        raise ValueError("ফোল্ডারকে নিজের ভিতরে সরানো যায় না")
+                    x = c.execute("SELECT parent_id FROM folders WHERE id=?", (x,)).fetchone()["parent_id"]
+                nm = _unique(c, "folders", uid, dest, row["name"], exclude_id=fid)
+                c.execute("UPDATE folders SET parent_id=?, name=? WHERE id=? AND user_id=?", (dest, nm, fid, uid))
             else:
-                nm = c.execute("SELECT name FROM files WHERE id=?", (it["id"],)).fetchone()["name"]
-                nm = _unique(c, "files", dest, nm, exclude_id=it["id"])
-                c.execute("UPDATE files SET folder_id=?, name=? WHERE id=?", (dest, nm, it["id"]))
+                row = c.execute("SELECT name FROM files WHERE id=? AND user_id=?", (it["id"], uid)).fetchone()
+                if not row:
+                    raise ValueError("ফাইল পাওয়া যায়নি")
+                nm = _unique(c, "files", uid, dest, row["name"], exclude_id=it["id"])
+                c.execute("UPDATE files SET folder_id=?, name=? WHERE id=? AND user_id=?", (dest, nm, it["id"], uid))
 
 
-def delete_items(items):
+def delete_items(uid, items):
     msg_ids = []
     with _lock, conn() as c:
         folder_ids, file_ids = [], []
         for it in items:
             if it["type"] == "folder":
+                if not c.execute("SELECT 1 FROM folders WHERE id=? AND user_id=?", (it["id"], uid)).fetchone():
+                    continue
                 stack = [it["id"]]
                 while stack:
                     x = stack.pop()
                     folder_ids.append(x)
-                    stack += [r[0] for r in c.execute("SELECT id FROM folders WHERE parent_id=?", (x,))]
+                    stack += [r[0] for r in c.execute("SELECT id FROM folders WHERE parent_id=? AND user_id=?", (x, uid))]
             else:
                 file_ids.append(it["id"])
         rows = []
         if folder_ids:
             q = ",".join("?" * len(folder_ids))
-            rows += c.execute(f"SELECT chunks FROM files WHERE folder_id IN ({q})", folder_ids).fetchall()
+            rows += c.execute(f"SELECT chunks FROM files WHERE user_id=? AND folder_id IN ({q})", [uid] + folder_ids).fetchall()
         if file_ids:
             q = ",".join("?" * len(file_ids))
-            rows += c.execute(f"SELECT chunks FROM files WHERE id IN ({q})", file_ids).fetchall()
+            rows += c.execute(f"SELECT chunks FROM files WHERE user_id=? AND id IN ({q})", [uid] + file_ids).fetchall()
         for r in rows:
             msg_ids += [ch["message_id"] for ch in json.loads(r["chunks"])]
         for fid in file_ids:
-            c.execute("DELETE FROM files WHERE id=?", (fid,))
+            c.execute("DELETE FROM files WHERE id=? AND user_id=?", (fid, uid))
         for fid in folder_ids:
-            c.execute("DELETE FROM folders WHERE id=?", (fid,))
+            c.execute("DELETE FROM folders WHERE id=? AND user_id=?", (fid, uid))
     if DELETE_FROM_TG and msg_ids:
         threading.Thread(target=_delete_messages, args=(msg_ids,), daemon=True).start()
     return len(msg_ids)
@@ -330,8 +410,7 @@ def _delete_messages(ids):
             log.warning("deleteMessage %s failed: %s", mid, e)
 
 
-# ---------------------------------------------------------------- files
-def upload_file(stream, name, folder_id, size, mime):
+def upload_file(uid, stream, name, folder_id, size, mime):
     name = clean_name(name)
     chunks = []
     if size > 0:
@@ -341,21 +420,21 @@ def upload_file(stream, name, folder_id, size, mime):
             if not data:
                 break
             fname = name if parts == 1 else f"{name}.part{i:03d}"
-            cap = f"📄 {name}" + (f"\nপার্ট {i}/{parts}" if parts > 1 else "")
+            cap = f"👤 {uid} • 📄 {name}" + (f"\nপার্ট {i}/{parts}" if parts > 1 else "")
             m = send_document(data, fname, cap)
             chunks.append({"file_id": m["document"]["file_id"], "message_id": m["message_id"], "size": len(data)})
     with _lock, conn() as c:
-        if folder_id is not None and not c.execute("SELECT 1 FROM folders WHERE id=?", (folder_id,)).fetchone():
+        if not _own_folder(c, uid, folder_id):
             folder_id = None
-        name = _unique(c, "files", folder_id, name)
-        cur = c.execute("INSERT INTO files(name,folder_id,size,mime,created,chunks) VALUES(?,?,?,?,?,?)",
-                        (name, folder_id, size, mime or "application/octet-stream", time.time(), json.dumps(chunks)))
+        name = _unique(c, "files", uid, folder_id, name)
+        cur = c.execute("INSERT INTO files(user_id,name,folder_id,size,mime,created,chunks) VALUES(?,?,?,?,?,?,?)",
+                        (uid, name, folder_id, size, mime or "application/octet-stream", time.time(), json.dumps(chunks)))
         return {"id": cur.lastrowid, "name": name, "size": size}
 
 
-def get_file(fid):
+def get_file(uid, fid):
     with conn() as c:
-        r = c.execute("SELECT * FROM files WHERE id=?", (fid,)).fetchone()
+        r = c.execute("SELECT * FROM files WHERE id=? AND user_id=?", (fid, uid)).fetchone()
     if not r:
         return None
     d = dict(r)
@@ -393,13 +472,13 @@ def make_backup_zip():
     src.backup(dst)
     dst.close()
     src.close()
-    stamp = time.strftime("%Y-%m-%d_%H-%M", time.gmtime())
+    stamp = time.strftime("%Y-%m-%d_%H-%M-%S", time.gmtime())
     zpath = os.path.join(tmp, f"backup_{stamp}.zip")
     with conn() as c:
         st = _stats(c)
     with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
-        z.write(snap, "cloud.db")
-        z.writestr("meta.json", json.dumps({"created_utc": stamp, "files": st["files"],
+        z.write(snap, "cloud.db")  # ইউজার, পাসওয়ার্ড-হ্যাশ, ফোল্ডার ও ফাইলের তালিকা সব এখানে
+        z.writestr("meta.json", json.dumps({"created_utc": stamp, "users": st["users"], "files": st["files"],
                                             "folders": st["folders"], "bytes": st["bytes"]}))
     return zpath, tmp
 
@@ -417,7 +496,7 @@ def do_backup():
             with conn() as c:
                 st = _stats(c)
             cap = (f"🗄 ব্যাকআপ (UTC {time.strftime('%Y-%m-%d %H:%M', time.gmtime())})\n"
-                   f"📁 {st['folders']} ফোল্ডার • 📄 {st['files']} ফাইল\n"
+                   f"👤 {st['users']} ইউজার • 📁 {st['folders']} ফোল্ডার • 📄 {st['files']} ফাইল\n"
                    f"রিস্টোর: এই ফাইলে রিপ্লাই করে /restore লিখুন")
             m = send_document(data, os.path.basename(zpath), cap)
             api("pinChatMessage", {"chat_id": CHAT_ID, "message_id": m["message_id"], "disable_notification": "true"})
@@ -451,6 +530,10 @@ def restore_from_file_id(file_id):
         con = sqlite3.connect(newdb)
         nf = con.execute("SELECT COUNT(*) FROM files").fetchone()[0]
         nd = con.execute("SELECT COUNT(*) FROM folders").fetchone()[0]
+        try:
+            nu = con.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+        except sqlite3.Error:
+            nu = 0
         con.close()
         with _lock:
             if os.path.exists(DB_PATH):
@@ -458,7 +541,7 @@ def restore_from_file_id(file_id):
             shutil.copy(newdb, DB_PATH + ".new")
             os.replace(DB_PATH + ".new", DB_PATH)
             init_db()
-        return nd, nf
+        return nu, nd, nf
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -468,9 +551,9 @@ def auto_restore_if_empty():
         return
     pm = get_pinned_backup()
     if pm:
-        nd, nf = restore_from_file_id(pm["document"]["file_id"])
+        nu, nd, nf = restore_from_file_id(pm["document"]["file_id"])
         LAST_BACKUP["ts"] = pm.get("date")
-        log.info("auto-restored from pinned backup: %d folders, %d files", nd, nf)
+        log.info("auto-restored from pinned backup: %d users, %d folders, %d files", nu, nd, nf)
 
 
 # ---------------------------------------------------------------- bot
@@ -507,7 +590,8 @@ def handle_message(msg):
             with conn() as c:
                 st = _stats(c)
             lb = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(st["last_backup"])) if st["last_backup"] else "এখনো হয়নি"
-            say(f"📁 ফোল্ডার: {st['folders']}\n📄 ফাইল: {st['files']}\n💾 মোট সাইজ: {st['bytes'] / 1048576:.1f} MB\n🗄 শেষ ব্যাকআপ: {lb}")
+            say(f"👤 ইউজার: {st['users']}\n📁 ফোল্ডার: {st['folders']}\n📄 ফাইল: {st['files']}\n"
+                f"💾 মোট সাইজ: {st['bytes'] / 1048576:.1f} MB\n🗄 শেষ ব্যাকআপ: {lb}")
         elif cmd == "/backup":
             say("⏳ ব্যাকআপ তৈরি হচ্ছে...")
             do_backup()
@@ -519,8 +603,8 @@ def handle_message(msg):
                 say("⚠️ ব্যাকআপ জিপ ফাইলটিতে রিপ্লাই করে /restore লিখুন (অথবা জিপ ফরওয়ার্ড/পাঠিয়ে ক্যাপশনে /restore দিন)।")
                 return
             say("⏳ রিস্টোর হচ্ছে...")
-            nd, nf = restore_from_file_id(doc["file_id"])
-            say(f"✅ রিস্টোর সম্পন্ন!\n📁 {nd} ফোল্ডার • 📄 {nf} ফাইল ফিরে এসেছে।\nএখন ওয়েবসাইট রিফ্রেশ করুন।")
+            nu, nd, nf = restore_from_file_id(doc["file_id"])
+            say(f"✅ রিস্টোর সম্পন্ন!\n👤 {nu} ইউজার • 📁 {nd} ফোল্ডার • 📄 {nf} ফাইল ফিরে এসেছে।\nএখন ওয়েবসাইট রিফ্রেশ করুন।")
     except Exception as e:
         log.exception("command %s failed", cmd)
         say(f"❌ ব্যর্থ: {e}")
@@ -556,13 +640,15 @@ def _scheduler_loop():
             last = pm["date"] if pm else None
             if last and not LAST_BACKUP["ts"]:
                 LAST_BACKUP["ts"] = last
+            if LAST_BACKUP["ts"]:
+                last = max(last or 0, LAST_BACKUP["ts"])
             if pm and db_is_empty():
                 pass  # ডাটাবেস ফাঁকা কিন্তু ব্যাকআপ আছে: খালি ডাটা দিয়ে ব্যাকআপ ওভাররাইট করব না
             elif time.time() >= (last or 0) + BACKUP_HOURS * 3600:
                 do_backup()
         except Exception as e:
             log.warning("scheduler: %s", e)
-        time.sleep(300)
+        time.sleep(120)
 
 
 _started = False

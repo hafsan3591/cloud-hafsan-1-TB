@@ -1,35 +1,58 @@
-"""TG Cloud — Flask web app (UI + JSON API)."""
+"""TG Cloud — Flask web app (multi-user UI + JSON API)."""
 import hashlib
-import hmac
 import os
 import sys
 import time
 from functools import wraps
 from urllib.parse import quote
 
-from flask import (Flask, Response, abort, jsonify, redirect, request, send_from_directory,
+from flask import (Flask, Response, abort, g, jsonify, redirect, request, send_from_directory,
                    session, stream_with_context)
 
 import core
 
-PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
-if not core.TOKEN or not core.CHAT_ID or not PASSWORD:
-    sys.exit("❌ .env ফাইলে BOT_TOKEN, CHAT_ID ও ADMIN_PASSWORD সেট করুন (.env.example দেখুন)")
+if not core.TOKEN or not core.CHAT_ID:
+    sys.exit("❌ BOT_TOKEN ও CHAT_ID সেট করুন (.env বা Render Environment-এ)")
 
+INVITE_CODE = os.environ.get("INVITE_CODE", "").strip()  # ফাঁকা = যে কেউ অ্যাকাউন্ট খুলতে পারবে
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 app = Flask(__name__, static_folder=None)
-app.secret_key = os.environ.get("SECRET_KEY") or hashlib.sha256((PASSWORD + core.TOKEN).encode()).hexdigest()
+# টোকেন থেকে স্থির কী: সার্ভার রিস্টার্ট বা ডাটা রিস্টোরের পরেও লগইন সেশন বাঁচবে
+app.secret_key = os.environ.get("SECRET_KEY") or hashlib.sha256(("tgcloud-session:" + core.TOKEN).encode()).hexdigest()
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
+                  SESSION_COOKIE_SECURE=bool(os.environ.get("RENDER")),
                   PERMANENT_SESSION_LIFETIME=60 * 60 * 24 * 30)
 
 core.start_background()
+
+_fail = {}  # ip -> (count, first_ts)  সাধারণ ব্রুট-ফোর্স ঠেকানো
+
+
+def _ip():
+    return (request.headers.get("X-Forwarded-For", request.remote_addr) or "?").split(",")[0].strip()
+
+
+def _throttled():
+    n, t0 = _fail.get(_ip(), (0, time.time()))
+    if time.time() - t0 > 600:
+        _fail.pop(_ip(), None)
+        return False
+    return n >= 8
+
+
+def _record_fail():
+    n, t0 = _fail.get(_ip(), (0, time.time()))
+    _fail[_ip()] = (n + 1, t0)
 
 
 def auth(f):
     @wraps(f)
     def w(*a, **k):
-        if not session.get("ok"):
+        u = core.get_user(session.get("uid"))
+        if not u:
+            session.clear()
             return jsonify(error="unauthorized"), 401
+        g.uid, g.username = u["id"], u["username"]
         return f(*a, **k)
     return w
 
@@ -48,13 +71,15 @@ def opt_int(v):
 # ------------------------------------------------------------- pages
 @app.get("/")
 def index():
-    if not session.get("ok"):
+    if not core.get_user(session.get("uid")):
         return redirect("/login")
     return send_from_directory(WEB, "index.html")
 
 
 @app.get("/login")
 def login_page():
+    if core.get_user(session.get("uid")):
+        return redirect("/")
     return send_from_directory(WEB, "login.html")
 
 
@@ -63,14 +88,50 @@ def health():
     return "ok"
 
 
+@app.get("/api/config")
+def config():
+    return jsonify(invite=bool(INVITE_CODE))
+
+
+@app.post("/api/signup")
+def signup():
+    if _throttled():
+        return jsonify(error="অনেকবার চেষ্টা হয়েছে, কিছুক্ষণ পরে আবার চেষ্টা করুন"), 429
+    b = body()
+    if INVITE_CODE and str(b.get("invite", "")).strip() != INVITE_CODE:
+        _record_fail()
+        return jsonify(error="ইনভাইট কোড ভুল"), 403
+    try:
+        uid = core.create_user(b.get("username"), b.get("password"))
+    except ValueError as e:
+        return jsonify(error=str(e)), 400
+    session.clear()
+    session.permanent = True
+    session["uid"] = uid
+    # নতুন অ্যাকাউন্ট খোলার সাথে সাথে ব্যাকআপ: ব্যর্থ হলে লুকোছাপা না করে জানানো হবে
+    backed = True
+    try:
+        core.do_backup()
+    except Exception as e:
+        backed = False
+        core.log.warning("signup backup failed: %s", e)
+    return jsonify(ok=True, backed_up=backed)
+
+
 @app.post("/api/login")
 def login():
-    if hmac.compare_digest(str(body().get("password", "")), PASSWORD):
+    if _throttled():
+        return jsonify(error="অনেকবার ভুল হয়েছে, ১০ মিনিট পরে চেষ্টা করুন"), 429
+    b = body()
+    uid = core.verify_user(b.get("username"), b.get("password"))
+    if uid:
+        session.clear()
         session.permanent = True
-        session["ok"] = True
+        session["uid"] = uid
         return jsonify(ok=True)
-    time.sleep(1.2)
-    return jsonify(error="পাসওয়ার্ড ভুল"), 401
+    _record_fail()
+    time.sleep(1)
+    return jsonify(error="ইউজারনেম বা পাসওয়ার্ড ভুল"), 401
 
 
 @app.post("/api/logout")
@@ -80,19 +141,25 @@ def logout():
 
 
 # ------------------------------------------------------------- api
+@app.get("/api/me")
+@auth
+def me():
+    return jsonify(username=g.username)
+
+
 @app.get("/api/list")
 @auth
 def list_():
     q = request.args.get("q", "").strip()
     if q:
-        return jsonify(core.search(q))
-    return jsonify(core.list_folder(opt_int(request.args.get("folder"))))
+        return jsonify(core.search(g.uid, q))
+    return jsonify(core.list_folder(g.uid, opt_int(request.args.get("folder"))))
 
 
 @app.get("/api/tree")
 @auth
 def tree():
-    return jsonify(core.tree(opt_int(request.args.get("exclude"))))
+    return jsonify(core.tree(g.uid, opt_int(request.args.get("exclude"))))
 
 
 @app.post("/api/folder")
@@ -100,7 +167,7 @@ def tree():
 def new_folder():
     b = body()
     try:
-        return jsonify(core.create_folder(opt_int(b.get("parent")), b.get("name", "")))
+        return jsonify(core.create_folder(g.uid, opt_int(b.get("parent")), b.get("name", "")))
     except ValueError as e:
         return jsonify(error=str(e)), 400
 
@@ -109,7 +176,7 @@ def new_folder():
 @auth
 def mkpath():
     b = body()
-    return jsonify(id=core.ensure_path(opt_int(b.get("parent")), b.get("path", "")))
+    return jsonify(id=core.ensure_path(g.uid, opt_int(b.get("parent")), b.get("path", "")))
 
 
 @app.post("/api/upload")
@@ -122,7 +189,7 @@ def upload():
     size = f.stream.tell()
     f.stream.seek(0)
     try:
-        row = core.upload_file(f.stream, f.filename, opt_int(request.form.get("folder")), size, f.mimetype)
+        row = core.upload_file(g.uid, f.stream, f.filename, opt_int(request.form.get("folder")), size, f.mimetype)
     except core.TGError as e:
         return jsonify(error=f"Telegram: {e}"), 502
     return jsonify(row)
@@ -131,7 +198,7 @@ def upload():
 @app.get("/api/download/<int:fid>")
 @auth
 def download(fid):
-    row = core.get_file(fid)
+    row = core.get_file(g.uid, fid)
     if not row:
         abort(404)
     disp = "inline" if request.args.get("inline") == "1" else "attachment"
@@ -149,7 +216,7 @@ def download(fid):
 def rename():
     b = body()
     try:
-        return jsonify(name=core.rename(b.get("type"), int(b.get("id")), b.get("name", "")))
+        return jsonify(name=core.rename(g.uid, b.get("type"), int(b.get("id")), b.get("name", "")))
     except (ValueError, TypeError) as e:
         return jsonify(error=str(e)), 400
 
@@ -159,7 +226,7 @@ def rename():
 def move():
     b = body()
     try:
-        core.move([{"type": i["type"], "id": int(i["id"])} for i in b.get("items", [])], opt_int(b.get("dest")))
+        core.move(g.uid, [{"type": i["type"], "id": int(i["id"])} for i in b.get("items", [])], opt_int(b.get("dest")))
         return jsonify(ok=True)
     except (ValueError, TypeError, KeyError) as e:
         return jsonify(error=str(e)), 400
@@ -169,7 +236,7 @@ def move():
 @auth
 def delete():
     b = body()
-    n = core.delete_items([{"type": i["type"], "id": int(i["id"])} for i in b.get("items", [])])
+    n = core.delete_items(g.uid, [{"type": i["type"], "id": int(i["id"])} for i in b.get("items", [])])
     return jsonify(ok=True, messages=n)
 
 
