@@ -73,13 +73,14 @@ dialog.preview img,dialog.preview video{max-width:100%;max-height:76vh;border-ra
 dialog.preview audio{width:100%}
 dialog.preview iframe{width:100%;height:76vh;border:0;border-radius:10px;background:#fff}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:80;background:#1d2552;border:1px solid var(--line);padding:11px 18px;border-radius:12px;font-size:14px;box-shadow:0 10px 30px #000a;max-width:90vw}
-@media (max-width:560px){header{padding:10px}.brand span{display:none}main{padding:12px}#list.grid{grid-template-columns:repeat(2,1fr)}}
+@media (max-width:560px){header{padding:10px}.brand span,#who{display:none}main{padding:12px}#list.grid{grid-template-columns:repeat(2,1fr)}}
 </style>
 </head>
 <body>
 <header>
   <div class="brand">☁️ <span>TG Cloud</span></div>
   <div class="search"><input id="q" type="search" placeholder="🔍 ফাইল বা ফোল্ডার খুঁজুন..."></div>
+  <span class="ibtn" id="who" style="cursor:default">👤</span>
   <button class="ibtn" id="bk" title="এখনই ব্যাকআপ নিন">🗄️</button>
   <button class="ibtn" id="lo" title="লগআউট">⎋</button>
 </header>
@@ -302,7 +303,8 @@ $('#qc').onclick=()=>{if(!running){$('#queue').classList.remove('on');$('#qb').i
 addEventListener('beforeunload',e=>{if(running||tasks.length){e.preventDefault();e.returnValue=''}});
 
 /* ---------- init ---------- */
-(()=>{const m=location.hash.match(/#\/(\d+)/);cur=m?+m[1]:null;load().catch(e=>toast(e.message))})();
+(()=>{const m=location.hash.match(/#\/(\d+)/);cur=m?+m[1]:null;load().catch(e=>toast(e.message));
+  fetch('/api/me').then(r=>r.json()).then(d=>{if(d.username)$('#who').textContent='👤 '+d.username}).catch(()=>{})})();
 </script>
 </body>
 </html>

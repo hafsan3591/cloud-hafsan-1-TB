@@ -7,39 +7,102 @@
 <title>TG Cloud</title>
 <style>
 *{box-sizing:border-box}
-body{margin:0;min-height:100vh;display:grid;place-items:center;font-family:system-ui,-apple-system,"Noto Sans Bengali",sans-serif;color:#e8ecff;
+body{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px;font-family:system-ui,-apple-system,"Noto Sans Bengali",sans-serif;color:#e8ecff;
 background:radial-gradient(900px 500px at 15% 10%,#2b3a8a55,transparent),radial-gradient(800px 500px at 90% 90%,#7a3aa855,transparent),#0b1020}
-.card{width:min(380px,92vw);padding:32px 28px;border-radius:22px;background:#ffffff0f;border:1px solid #ffffff1f;backdrop-filter:blur(14px);box-shadow:0 20px 60px #0008;text-align:center}
-.logo{font-size:54px;line-height:1}
-h1{margin:10px 0 4px;font-size:24px}
-p{margin:0 0 22px;color:#9aa6d6;font-size:14px}
-input{width:100%;padding:14px 16px;border-radius:12px;border:1px solid #ffffff26;background:#0b1020aa;color:#fff;font-size:16px;outline:none}
+.wrap{width:min(860px,100%)}
+.top{text-align:center;margin-bottom:22px}
+.logo{font-size:52px;line-height:1}
+h1{margin:8px 0 4px;font-size:26px}
+.top p{margin:0;color:#9aa6d6;font-size:14px}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+.card{padding:26px 24px;border-radius:22px;background:#ffffff0f;border:1px solid #ffffff1f;backdrop-filter:blur(14px);box-shadow:0 20px 60px #0008}
+.card h2{margin:0 0 4px;font-size:19px}
+.card .hint{margin:0 0 18px;color:#9aa6d6;font-size:13px;min-height:34px}
+.card.new{border-color:#7c8cff66}
+label{display:block;font-size:13px;color:#b7c0ea;margin:12px 0 6px}
+input{width:100%;padding:13px 15px;border-radius:12px;border:1px solid #ffffff26;background:#0b1020aa;color:#fff;font-size:16px;outline:none}
 input:focus{border-color:#7c8cff;box-shadow:0 0 0 3px #7c8cff33}
-button{width:100%;margin-top:14px;padding:14px;border:0;border-radius:12px;font-size:16px;font-weight:600;color:#fff;cursor:pointer;background:linear-gradient(135deg,#5b6cff,#9b5cff)}
-button:disabled{opacity:.6}
-#err{min-height:20px;margin-top:12px;color:#ff8a8a;font-size:14px}
+button{width:100%;margin-top:18px;padding:14px;border:0;border-radius:12px;font-size:16px;font-weight:600;color:#fff;cursor:pointer;background:linear-gradient(135deg,#5b6cff,#9b5cff)}
+.card.old button{background:#ffffff1a;border:1px solid #ffffff26}
+button:disabled{opacity:.6;cursor:wait}
+.err{min-height:20px;margin-top:12px;color:#ff8a8a;font-size:14px}
+.tabs{display:none;margin-bottom:14px;background:#ffffff0f;border-radius:14px;padding:4px;gap:4px}
+.tabs button{margin:0;padding:10px;font-size:14px;background:transparent;border:0}
+.tabs button.on{background:linear-gradient(135deg,#5b6cff,#9b5cff)}
+@media (max-width:720px){
+  .cols{grid-template-columns:1fr}
+  .tabs{display:flex}
+  .card.hide{display:none}
+}
 </style>
 </head>
 <body>
-<form class="card" id="f">
-  <div class="logo">☁️</div>
-  <h1>TG Cloud</h1>
-  <p>আপনার ব্যক্তিগত ক্লাউড স্টোরেজ</p>
-  <input id="pw" type="password" placeholder="পাসওয়ার্ড" autocomplete="current-password" autofocus>
-  <button id="b">প্রবেশ করুন</button>
-  <div id="err"></div>
-</form>
+<div class="wrap">
+  <div class="top"><div class="logo">☁️</div><h1>TG Cloud</h1><p>আপনার ব্যক্তিগত ক্লাউড স্টোরেজ</p></div>
+
+  <div class="tabs" id="tabs">
+    <button type="button" data-t="new" class="on">নতুন অ্যাকাউন্ট</button>
+    <button type="button" data-t="old">লগইন</button>
+  </div>
+
+  <div class="cols">
+    <form class="card new" id="fs" autocomplete="on">
+      <h2>✨ নতুন অ্যাকাউন্ট তৈরি</h2>
+      <p class="hint">প্রথমবার এলে এখানে অ্যাকাউন্ট খুলুন। আপনার ফাইল শুধু আপনিই দেখবেন।</p>
+      <label for="su">ইউজারনেম</label>
+      <input id="su" autocomplete="username" placeholder="যেমন: rahim_01" autocapitalize="none">
+      <label for="sp">পাসওয়ার্ড (কমপক্ষে ৬ অক্ষর)</label>
+      <input id="sp" type="password" autocomplete="new-password" placeholder="পাসওয়ার্ড">
+      <label for="sp2">পাসওয়ার্ড আবার</label>
+      <input id="sp2" type="password" autocomplete="new-password" placeholder="আবার লিখুন">
+      <div id="invw" style="display:none"><label for="si">ইনভাইট কোড</label><input id="si" placeholder="কোড"></div>
+      <button id="bs">অ্যাকাউন্ট তৈরি করুন</button>
+      <div class="err" id="es"></div>
+    </form>
+
+    <form class="card old" id="fl">
+      <h2>🔑 লগইন</h2>
+      <p class="hint">আগে অ্যাকাউন্ট খোলা থাকলে এখানে ঢুকুন।</p>
+      <label for="lu">ইউজারনেম</label>
+      <input id="lu" autocomplete="username" placeholder="আপনার ইউজারনেম" autocapitalize="none">
+      <label for="lp">পাসওয়ার্ড</label>
+      <input id="lp" type="password" autocomplete="current-password" placeholder="পাসওয়ার্ড">
+      <button id="bl">প্রবেশ করুন</button>
+      <div class="err" id="el"></div>
+    </form>
+  </div>
+</div>
 <script>
-document.getElementById('f').onsubmit=async e=>{
-  e.preventDefault();
-  const b=document.getElementById('b'),err=document.getElementById('err');
-  b.disabled=true;err.textContent='';
-  try{
-    const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:document.getElementById('pw').value})});
-    if(r.ok){location='/';return}
-    err.textContent=(await r.json()).error||'ব্যর্থ';
-  }catch(_){err.textContent='নেটওয়ার্ক ত্রুটি'}
-  b.disabled=false;
+const $=s=>document.querySelector(s);
+async function call(url,body){
+  const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(d.error||'ব্যর্থ হয়েছে');
+  return d;
+}
+fetch('/api/config').then(r=>r.json()).then(c=>{if(c.invite)$('#invw').style.display='block'}).catch(()=>{});
+
+// ছোট স্ক্রিনে ট্যাব
+document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x===b));
+  $('#fs').classList.toggle('hide',b.dataset.t!=='new');
+  $('#fl').classList.toggle('hide',b.dataset.t!=='old');
+});
+if(matchMedia('(max-width:720px)').matches)$('#fl').classList.add('hide');
+
+$('#fs').onsubmit=async e=>{
+  e.preventDefault();$('#es').textContent='';
+  const p=$('#sp').value;
+  if(p!==$('#sp2').value){$('#es').textContent='দুইবারের পাসওয়ার্ড মেলেনি';return}
+  const b=$('#bs');b.disabled=true;b.textContent='অ্যাকাউন্ট ও ব্যাকআপ তৈরি হচ্ছে…';
+  try{await call('/api/signup',{username:$('#su').value,password:p,invite:$('#si').value});location='/'}
+  catch(err){$('#es').textContent=err.message;b.disabled=false;b.textContent='অ্যাকাউন্ট তৈরি করুন'}
+};
+$('#fl').onsubmit=async e=>{
+  e.preventDefault();$('#el').textContent='';
+  const b=$('#bl');b.disabled=true;
+  try{await call('/api/login',{username:$('#lu').value,password:$('#lp').value});location='/'}
+  catch(err){$('#el').textContent=err.message;b.disabled=false}
 };
 </script>
 </body>
