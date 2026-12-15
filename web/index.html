@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0b1020">
+<title>TG Cloud</title>
+<style>
+:root{--bg:#0b1020;--panel:#ffffff0d;--line:#ffffff1a;--txt:#e8ecff;--mut:#98a3d4;--acc:#7c8cff;--acc2:#9b5cff;--danger:#ff6b7a}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{min-height:100vh;color:var(--txt);font-family:system-ui,-apple-system,"Noto Sans Bengali",sans-serif;
+background:radial-gradient(900px 500px at 10% -5%,#2b3a8a55,transparent),radial-gradient(800px 500px at 100% 100%,#7a3aa844,transparent),var(--bg);background-attachment:fixed}
+button{font:inherit;color:inherit;cursor:pointer}
+header{position:sticky;top:0;z-index:20;display:flex;gap:10px;align-items:center;padding:12px 16px;background:#0b1020cc;backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+.brand{font-weight:700;font-size:18px;white-space:nowrap}
+.search{flex:1;min-width:0}
+.search input{width:100%;padding:10px 14px;border-radius:12px;border:1px solid var(--line);background:#ffffff0d;color:var(--txt);outline:none;font-size:15px}
+.search input:focus{border-color:var(--acc)}
+.ibtn{padding:9px 12px;border-radius:11px;border:1px solid var(--line);background:var(--panel);white-space:nowrap}
+.ibtn:hover{background:#ffffff1a}
+main{max-width:1100px;margin:0 auto;padding:16px}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-bottom:14px}
+.crumbs{display:flex;flex-wrap:wrap;align-items:center;gap:4px;font-size:15px}
+.crumbs a{color:var(--mut);cursor:pointer;padding:4px 8px;border-radius:8px}
+.crumbs a:hover{background:var(--panel);color:var(--txt)}
+.crumbs a.cur{color:var(--txt);font-weight:600}
+.crumbs span{color:var(--mut)}
+.actions{display:flex;gap:8px;flex-wrap:wrap}
+.btn{padding:10px 14px;border-radius:12px;border:1px solid var(--line);background:var(--panel);font-size:14px}
+.btn:hover{background:#ffffff1a}
+.btn.pri{border:0;background:linear-gradient(135deg,#5b6cff,#9b5cff);font-weight:600}
+#list.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px}
+#list.rows{display:flex;flex-direction:column;gap:8px}
+.item{position:relative;border:1px solid var(--line);background:var(--panel);border-radius:16px;transition:.15s}
+.item:hover{background:#ffffff14;border-color:#ffffff2e}
+.grid .item{padding:16px 12px 10px;text-align:center;display:flex;flex-direction:column;align-items:center;gap:6px}
+.rows .item{padding:10px 12px;display:flex;align-items:center;gap:12px}
+.ico{font-size:38px;line-height:1}
+.rows .ico{font-size:26px}
+.meta{min-width:0;flex:1;cursor:pointer}
+.grid .meta{width:100%}
+.name{font-size:14px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sub{font-size:12px;color:var(--mut);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tools{display:flex;gap:2px;justify-content:center;flex-wrap:wrap}
+.tools button{border:0;background:transparent;padding:6px 7px;border-radius:9px;font-size:15px;opacity:.75}
+.tools button:hover{background:#ffffff1f;opacity:1}
+.empty{text-align:center;color:var(--mut);padding:60px 10px}
+.empty .big{font-size:54px}
+.stats{margin-top:22px;text-align:center;color:var(--mut);font-size:13px}
+#drop{position:fixed;inset:0;z-index:50;display:none;place-items:center;background:#0b1020dd;backdrop-filter:blur(6px);font-size:24px;font-weight:700;border:3px dashed var(--acc);margin:12px;border-radius:24px}
+#drop.on{display:grid}
+#queue{position:fixed;right:14px;bottom:14px;z-index:40;width:min(340px,calc(100vw - 28px));max-height:50vh;overflow:auto;display:none;background:#121935f2;border:1px solid var(--line);border-radius:16px;box-shadow:0 10px 40px #000a}
+#queue.on{display:block}
+.qh{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;font-weight:600;font-size:14px;border-bottom:1px solid var(--line)}
+.qh button{border:0;background:none;font-size:18px}
+.q{padding:9px 14px;font-size:13px}
+.q .qn{display:flex;justify-content:space-between;gap:8px}
+.q .qn b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
+.q .qs{color:var(--mut);white-space:nowrap}
+.pb{height:5px;border-radius:5px;background:#ffffff1a;margin-top:6px;overflow:hidden}
+.pb i{display:block;height:100%;width:0;background:linear-gradient(90deg,#5b6cff,#9b5cff);transition:width .15s}
+.q.err .qs{color:var(--danger)}
+.q.done .qs{color:#6ee7a0}
+dialog{border:1px solid var(--line);border-radius:18px;background:#141a3a;color:var(--txt);padding:20px;width:min(420px,92vw);box-shadow:0 20px 70px #000b}
+dialog::backdrop{background:#000a;backdrop-filter:blur(3px)}
+dialog h3{margin:0 0 14px;font-size:17px}
+dialog input[type=text],dialog select{width:100%;padding:12px;border-radius:11px;border:1px solid var(--line);background:#0b1020;color:var(--txt);font-size:15px;outline:none}
+dialog .row{display:flex;gap:8px;justify-content:flex-end;margin-top:16px}
+dialog.preview{width:min(900px,96vw);padding:12px}
+dialog.preview .pv{display:flex;justify-content:center;max-height:78vh;overflow:auto}
+dialog.preview img,dialog.preview video{max-width:100%;max-height:76vh;border-radius:10px}
+dialog.preview audio{width:100%}
+dialog.preview iframe{width:100%;height:76vh;border:0;border-radius:10px;background:#fff}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:80;background:#1d2552;border:1px solid var(--line);padding:11px 18px;border-radius:12px;font-size:14px;box-shadow:0 10px 30px #000a;max-width:90vw}
+@media (max-width:560px){header{padding:10px}.brand span{display:none}main{padding:12px}#list.grid{grid-template-columns:repeat(2,1fr)}}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">☁️ <span>TG Cloud</span></div>
+  <div class="search"><input id="q" type="search" placeholder="🔍 ফাইল বা ফোল্ডার খুঁজুন..."></div>
+  <button class="ibtn" id="bk" title="এখনই ব্যাকআপ নিন">🗄️</button>
+  <button class="ibtn" id="lo" title="লগআউট">⎋</button>
+</header>
+
+<main>
+  <div class="bar">
+    <div class="crumbs" id="crumbs"></div>
+    <div class="actions">
+      <button class="btn" id="nf">＋ নতুন ফোল্ডার</button>
+      <button class="btn pri" id="up">⬆ ফাইল আপলোড</button>
+      <button class="btn" id="upd">📂 ফোল্ডার আপলোড</button>
+      <button class="btn" id="vw" title="ভিউ পরিবর্তন">▦</button>
+    </div>
+  </div>
+  <div id="list" class="grid"></div>
+  <div class="stats" id="stats"></div>
+</main>
+
+<input type="file" id="fi" multiple hidden>
+<input type="file" id="fd" webkitdirectory hidden>
+<div id="drop">📥 ফাইল এখানে ছেড়ে দিন</div>
+<div id="queue"><div class="qh"><span id="qt">আপলোড</span><button id="qc">✕</button></div><div id="qb"></div></div>
+<dialog id="dlg"></dialog>
+
+<script>
+const $=s=>document.querySelector(s);
+let cur=null,data=null,query='',view=localStorage.getItem('view')||'grid';
+
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function fmt(n){if(n<1024)return n+' B';const u=['KB','MB','GB','TB'];let i=-1;do{n/=1024;i++}while(n>=1024&&i<3);return n.toFixed(n<10?1:0)+' '+u[i]}
+function fdate(t){return new Date(t*1000).toLocaleDateString('bn-BD',{day:'numeric',month:'short',year:'numeric'})}
+function toast(m,ms=2600){const t=document.createElement('div');t.className='toast';t.textContent=m;document.body.appendChild(t);setTimeout(()=>t.remove(),ms)}
+
+async function j(url,opt){
+  const r=await fetch(url,opt);
+  if(r.status===401){location='/login';throw new Error('login')}
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(d.error||'ত্রুটি হয়েছে');
+  return d;
+}
+const post=(u,b)=>j(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});
+
+function icon(f){
+  const e=(f.name.split('.').pop()||'').toLowerCase(),m=f.mime||'';
+  if(m.startsWith('image/'))return'🖼️';if(m.startsWith('video/'))return'🎬';if(m.startsWith('audio/'))return'🎵';
+  if(e==='pdf')return'📕';
+  if(['zip','rar','7z','tar','gz'].includes(e))return'🗜️';
+  if(['doc','docx','odt','txt','md'].includes(e))return'📝';
+  if(['xls','xlsx','csv'].includes(e))return'📊';
+  if(['ppt','pptx'].includes(e))return'📽️';
+  if(['apk','exe','msi'].includes(e))return'📦';
+  if(['js','py','html','css','json','java','c','cpp','sh'].includes(e))return'💻';
+  return'📄';
+}
+const previewable=f=>/^(image|video|audio)\//.test(f.mime||'')||(f.name||'').toLowerCase().endsWith('.pdf');
+
+/* ---------- load & render ---------- */
+async function load(){
+  const u=query?`/api/list?q=${encodeURIComponent(query)}`:`/api/list?folder=${cur??''}`;
+  data=await j(u);
+  if(!query)cur=data.folder;
+  render();
+}
+function render(){
+  const cr=$('#crumbs');
+  if(data.search){cr.innerHTML=`<a onclick="clearSearch()">← ফিরে যান</a><span>/</span><a class="cur">"${esc(query)}" এর ফলাফল</a>`}
+  else{
+    let h=`<a class="${data.path.length?'':'cur'}" onclick="go(null)">🏠 হোম</a>`;
+    data.path.forEach((p,i)=>{h+=`<span>/</span><a class="${i===data.path.length-1?'cur':''}" onclick="go(${p.id})">${esc(p.name)}</a>`});
+    cr.innerHTML=h;
+  }
+  const L=$('#list');L.className=view==='grid'?'grid':'rows';
+  $('#vw').textContent=view==='grid'?'☰':'▦';
+  let h='';
+  for(const d of data.folders){
+    h+=`<div class="item" data-t="folder" data-id="${d.id}">
+      <div class="ico">📁</div>
+      <div class="meta" data-open><div class="name">${esc(d.name)}</div><div class="sub">${data.search?esc(d.where):'ফোল্ডার'}</div></div>
+      <div class="tools"><button data-a="rename" title="নাম পরিবর্তন">✏️</button><button data-a="move" title="সরান">📂</button><button data-a="del" title="মুছুন">🗑️</button></div></div>`;
+  }
+  for(const f of data.files){
+    h+=`<div class="item" data-t="file" data-id="${f.id}">
+      <div class="ico">${icon(f)}</div>
+      <div class="meta" data-open><div class="name" title="${esc(f.name)}">${esc(f.name)}</div><div class="sub">${fmt(f.size)} • ${data.search?esc(f.where):fdate(f.created)}</div></div>
+      <div class="tools"><button data-a="dl" title="ডাউনলোড">⬇️</button>${previewable(f)?'<button data-a="pv" title="প্রিভিউ">👁️</button>':''}<button data-a="rename" title="নাম পরিবর্তন">✏️</button><button data-a="move" title="সরান">📂</button><button data-a="del" title="মুছুন">🗑️</button></div></div>`;
+  }
+  if(!h)h=`<div class="empty" style="grid-column:1/-1"><div class="big">${data.search?'🔍':'☁️'}</div><p>${data.search?'কিছু পাওয়া যায়নি':'এই ফোল্ডার খালি। ফাইল ড্র্যাগ করে ছেড়ে দিন বা আপলোড বাটনে চাপুন।'}</p></div>`;
+  L.innerHTML=h;
+  const s=data.stats;
+  $('#stats').textContent=`${s.files} ফাইল • ${s.folders} ফোল্ডার • মোট ${fmt(s.bytes)}`+(s.last_backup?` • শেষ ব্যাকআপ ${new Date(s.last_backup*1000).toLocaleString('bn-BD')}`:'');
+}
+function go(id){cur=id;query='';$('#q').value='';location.hash=id==null?'':'#/'+id;load().catch(e=>toast(e.message))}
+function clearSearch(){query='';$('#q').value='';load()}
+window.addEventListener('hashchange',()=>{const m=location.hash.match(/#\/(\d+)/);const id=m?+m[1]:null;if(id!==cur&&!query){cur=id;load().catch(()=>{})}});
+
+/* ---------- item actions ---------- */
+$('#list').addEventListener('click',async e=>{
+  const it=e.target.closest('.item');if(!it)return;
+  const t=it.dataset.t,id=+it.dataset.id;
+  const obj=(t==='folder'?data.folders:data.files).find(x=>x.id===id);if(!obj)return;
+  const b=e.target.closest('button[data-a]');
+  try{
+    if(b){
+      const a=b.dataset.a;
+      if(a==='dl')download(id);
+      else if(a==='pv')preview(obj);
+      else if(a==='rename'){const n=await askText('নতুন নাম',obj.name);if(n&&n!==obj.name){await post('/api/rename',{type:t,id,name:n});await load()}}
+      else if(a==='move'){await doMove([{type:t,id}],t==='folder'?id:null)}
+      else if(a==='del'){if(await confirmBox(`"${obj.name}" মুছে ফেলবেন?${t==='folder'?'\n(ভিতরের সব ফাইলসহ)':''}`)){await post('/api/delete',{items:[{type:t,id}]});toast('মুছে ফেলা হয়েছে');await load()}}
+    }else if(e.target.closest('[data-open]')){
+      if(t==='folder')go(id);else if(previewable(obj))preview(obj);else download(id);
+    }
+  }catch(err){if(err.message!=='login')toast(err.message)}
+});
+function download(id){const a=document.createElement('a');a.href=`/api/download/${id}`;a.click()}
+async function doMove(items,exclude){
+  const tree=await j(`/api/tree?exclude=${exclude??''}`);
+  const dest=await pickFolder(tree);
+  if(dest===undefined)return;
+  await post('/api/move',{items,dest});toast('সরানো হয়েছে');await load();
+}
+
+/* ---------- dialogs ---------- */
+const dlg=$('#dlg');
+function openDlg(html,cls=''){dlg.className=cls;dlg.innerHTML=html;dlg.showModal()}
+function askText(title,val=''){return new Promise(res=>{
+  openDlg(`<form><h3>${esc(title)}</h3><input type="text" id="dt" value="${esc(val)}"><div class="row"><button type="button" class="btn" id="dc">বাতিল</button><button class="btn pri">ঠিক আছে</button></div></form>`);
+  const inp=$('#dt');inp.focus();inp.select();
+  dlg.querySelector('form').onsubmit=e=>{e.preventDefault();dlg.close();res(inp.value.trim()||null)};
+  $('#dc').onclick=()=>{dlg.close();res(null)};
+  dlg.oncancel=()=>res(null);
+})}
+function confirmBox(msg){return new Promise(res=>{
+  openDlg(`<h3 style="white-space:pre-line">${esc(msg)}</h3><div class="row"><button class="btn" id="dc">না</button><button class="btn pri" id="dy" style="background:linear-gradient(135deg,#ff5b7a,#ff8a5b)">হ্যাঁ, মুছুন</button></div>`);
+  $('#dc').onclick=()=>{dlg.close();res(false)};$('#dy').onclick=()=>{dlg.close();res(true)};dlg.oncancel=()=>res(false);
+})}
+function pickFolder(tree){return new Promise(res=>{
+  openDlg(`<h3>কোথায় সরাবেন?</h3><select id="ds">${tree.map(t=>`<option value="${t.id??''}">${esc(t.path)}</option>`).join('')}</select><div class="row"><button class="btn" id="dc">বাতিল</button><button class="btn pri" id="dy">সরান</button></div>`);
+  $('#dc').onclick=()=>{dlg.close();res(undefined)};
+  $('#dy').onclick=()=>{const v=$('#ds').value;dlg.close();res(v===''?null:+v)};dlg.oncancel=()=>res(undefined);
+})}
+function preview(f){
+  const u=`/api/download/${f.id}?inline=1`,m=f.mime||'';let el;
+  if(m.startsWith('image/'))el=`<img src="${u}">`;
+  else if(m.startsWith('video/'))el=`<video src="${u}" controls autoplay playsinline></video>`;
+  else if(m.startsWith('audio/'))el=`<audio src="${u}" controls autoplay></audio>`;
+  else el=`<iframe src="${u}"></iframe>`;
+  openDlg(`<div class="row" style="margin:0 0 8px;justify-content:space-between;align-items:center"><b style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(f.name)}</b><span><button class="btn" id="pd">⬇️</button> <button class="btn" id="pc">✕</button></span></div><div class="pv">${el}</div>`,'preview');
+  $('#pc').onclick=()=>dlg.close();$('#pd').onclick=()=>download(f.id);
+  dlg.onclose=()=>{dlg.innerHTML=''};
+}
+dlg.addEventListener('click',e=>{if(e.target===dlg&&dlg.classList.contains('preview'))dlg.close()});
+
+/* ---------- toolbar ---------- */
+$('#nf').onclick=async()=>{const n=await askText('ফোল্ডারের নাম','নতুন ফোল্ডার');if(!n)return;try{await post('/api/folder',{parent:cur,name:n});await load()}catch(e){toast(e.message)}};
+$('#up').onclick=()=>$('#fi').click();
+$('#upd').onclick=()=>$('#fd').click();
+$('#vw').onclick=()=>{view=view==='grid'?'rows':'grid';localStorage.setItem('view',view);render()};
+$('#lo').onclick=async()=>{await fetch('/api/logout',{method:'POST'});location='/login'};
+$('#bk').onclick=async()=>{toast('⏳ ব্যাকআপ হচ্ছে...');try{await post('/api/backup',{});toast('✅ ব্যাকআপ Telegram-এ পিন হয়েছে');load()}catch(e){toast('❌ '+e.message,4000)}};
+let st;$('#q').addEventListener('input',e=>{clearTimeout(st);st=setTimeout(()=>{query=e.target.value.trim();load().catch(()=>{})},300)});
+
+/* ---------- uploads ---------- */
+const tasks=[];let running=0;const MAXPAR=2;
+$('#fi').onchange=e=>{enqueue([...e.target.files].map(f=>({file:f,rel:'',parent:cur})));e.target.value=''};
+$('#fd').onchange=e=>{enqueue([...e.target.files].map(f=>({file:f,rel:(f.webkitRelativePath||'').split('/').slice(0,-1).join('/'),parent:cur})));e.target.value=''};
+
+let dragN=0;
+addEventListener('dragenter',e=>{if(e.dataTransfer&&[...e.dataTransfer.types].includes('Files')){dragN++;$('#drop').classList.add('on')}});
+addEventListener('dragleave',()=>{dragN=Math.max(0,dragN-1);if(!dragN)$('#drop').classList.remove('on')});
+addEventListener('dragover',e=>e.preventDefault());
+addEventListener('drop',async e=>{
+  e.preventDefault();dragN=0;$('#drop').classList.remove('on');
+  const items=e.dataTransfer.items;if(!items)return;
+  const out=[],entries=[];
+  for(const it of items){const en=it.webkitGetAsEntry&&it.webkitGetAsEntry();if(en)entries.push(en)}
+  async function walk(en,base){
+    if(en.isFile){await new Promise(r=>en.file(f=>{out.push({file:f,rel:base,parent:cur});r()},r))}
+    else if(en.isDirectory){
+      const rd=en.createReader();let all=[];
+      while(true){const b=await new Promise(r=>rd.readEntries(r,()=>r([])));if(!b.length)break;all=all.concat(b)}
+      for(const c of all)await walk(c,base?base+'/'+en.name:en.name);
+    }
+  }
+  for(const en of entries)await walk(en,'');
+  enqueue(out);
+});
+
+function enqueue(list){
+  if(!list.length)return;
+  $('#queue').classList.add('on');
+  for(const t of list){
+    const el=document.createElement('div');el.className='q';
+    el.innerHTML=`<div class="qn"><b>${esc((t.rel?t.rel+'/':'')+t.file.name)}</b><span class="qs">অপেক্ষায়</span></div><div class="pb"><i></i></div>`;
+    $('#qb').appendChild(el);t.el=el;tasks.push(t);
+  }
+  pump();
+}
+function pump(){
+  while(running<MAXPAR&&tasks.length){const t=tasks.shift();running++;runTask(t).finally(()=>{running--;pump();if(!running&&!tasks.length)finishQueue()})}
+}
+async function runTask(t){
+  const qs=t.el.querySelector('.qs'),bar=t.el.querySelector('i');
+  try{
+    let parent=t.parent;
+    if(t.rel)parent=(await post('/api/mkpath',{parent,path:t.rel})).id;
+    await new Promise((res,rej)=>{
+      const fd=new FormData();fd.append('folder',parent??'');fd.append('file',t.file,t.file.name);
+      const x=new XMLHttpRequest();x.open('POST','/api/upload');
+      x.upload.onprogress=e=>{if(e.lengthComputable){const p=e.loaded/e.total;bar.style.width=(p*100)+'%';qs.textContent=p<1?Math.round(p*100)+'%':'Telegram-এ পাঠানো হচ্ছে…'}};
+      x.onload=()=>{if(x.status===200)res();else{let m='ব্যর্থ';try{m=JSON.parse(x.responseText).error||m}catch(_){}if(x.status===401)location='/login';rej(new Error(m))}};
+      x.onerror=()=>rej(new Error('নেটওয়ার্ক ত্রুটি'));
+      x.send(fd);
+    });
+    bar.style.width='100%';qs.textContent='✓ সম্পন্ন';t.el.classList.add('done');
+  }catch(e){qs.textContent='✕ '+e.message;t.el.classList.add('err')}
+}
+function finishQueue(){load().catch(()=>{});$('#qt').textContent='আপলোড শেষ'}
+$('#qc').onclick=()=>{if(!running){$('#queue').classList.remove('on');$('#qb').innerHTML='';$('#qt').textContent='আপলোড'}else toast('আপলোড চলছে...')};
+addEventListener('beforeunload',e=>{if(running||tasks.length){e.preventDefault();e.returnValue=''}});
+
+/* ---------- init ---------- */
+(()=>{const m=location.hash.match(/#\/(\d+)/);cur=m?+m[1]:null;load().catch(e=>toast(e.message))})();
+</script>
+</body>
+</html>
